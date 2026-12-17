@@ -164,7 +164,7 @@ async def _gather_global_law_evidence(
     """
     docs: list[dict[str, str]] = []
     seen_paths: set[str] = set()
-    dates = _DATE_RE.findall(mission)
+    dates = list(dict.fromkeys(_DATE_RE.findall(mission)))
     target_date = date or (dates[0] if dates else "")
     wants_history = bool(_TEMPORAL_RE.search(mission)) or len(dates) >= 2
 
@@ -415,18 +415,45 @@ _DELEGATED_TERM_RE = re.compile(
 )
 
 
-def _extract_focused_window(full_text: str, needle: str, *, window: int = 2400) -> str:
+_CURRENCY_RE = re.compile(r"\$\d[\d,]*(?:\.\d+)?")
+
+
+def _repair_quantized_numerals(draft: str, primary_texts: list[str]) -> str:
+    """Deterministically repair low-bit leading-digit drops in currency literals."""
+    if not draft or not primary_texts:
+        return draft
+    blob = "\n".join(primary_texts)
+    truth_amounts = sorted(set(_CURRENCY_RE.findall(blob)), key=len, reverse=True)
+    if not truth_amounts:
+        return draft
+    truth_set = set(truth_amounts)
+
+    def _fix(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok in truth_set:
+            return tok
+        tail = tok[1:]
+        cands = [a for a in truth_amounts if len(a) > len(tok) and (a.endswith("," + tail) or a[1:].endswith(tail))]
+        return cands[0] if len(cands) == 1 else tok
+
+    return _CURRENCY_RE.sub(_fix, draft)
+
+
+def _extract_focused_window(full_text: str, needle: str, *, window: int = 3200) -> str:
     if len(full_text) <= window:
         return full_text
-    low = full_text.lower()
+    body_start = full_text.find("\n# ")
+    off = body_start if body_start != -1 else 0
+    low = full_text[off:].lower()
     n_low = (needle or "").strip().lower()
-    pos = low.find(f'"{n_low}"') if n_low else -1
-    if pos == -1 and n_low:
-        pos = low.find(n_low)
-    if pos == -1:
+    rel = low.find(f'"{n_low}"') if n_low else -1
+    if rel == -1 and n_low:
+        rel = low.find(n_low)
+    if rel == -1:
         return full_text[:window]
-    start = max(0, pos - 240)
-    header = "\n".join(full_text.splitlines()[:6])
+    pos = off + rel
+    start = max(0, pos - 180)
+    header = "\n".join(full_text.splitlines()[:8])
     return f"{header}\n...\n{full_text[start:start + window]}"
 
 
@@ -906,6 +933,14 @@ async def run_peer_research(
             await _emit(on_event, {"type": "peer_board", **c_post.to_dict()})
             stages.append("closer")
         await _emit(on_event, {"type": "stage", "stage": "closer", "status": "done"})
+
+    if use_global_law and primary_excerpts:
+        raw_primaries = [
+            session._page_cache.get(s.get("url", ""), "")
+            for s in (getattr(session, "sources", []) or [])
+            if s.get("tier") == "primary_law"
+        ]
+        answer = _repair_quantized_numerals(answer, [t for t in raw_primaries if t])
 
     s_post = board.post("peer_0", "synth", f"Final synthesis complete ({len(answer)} chars).")
     await _emit(on_event, {"type": "peer_board", **s_post.to_dict()})
