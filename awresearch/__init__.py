@@ -12,9 +12,11 @@ Public API:
 
 from __future__ import annotations
 
+from . import global_law
 from .api import Claim, LLMUnavailableError, Report, Researcher, Source
+from .peer_mode import BoardPost, PeerBoard
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Researcher",
@@ -22,4 +24,7 @@ __all__ = [
     "Claim",
     "Source",
     "LLMUnavailableError",
+    "PeerBoard",
+    "BoardPost",
+    "global_law",
 ]

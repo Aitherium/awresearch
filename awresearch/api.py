@@ -74,6 +74,7 @@ class Report:
     sources: list[Source] = field(default_factory=list)
     raw_response: str = ""
     research_depth: str = "standard"
+    peer_board: Optional[dict[str, Any]] = None
 
     def validate(self) -> list[str]:
         """Validate the report. Returns a list of issues found.
@@ -97,13 +98,16 @@ class Report:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
-        return {
+        d: dict[str, Any] = {
             "question": self.question,
             "research_depth": self.research_depth,
             "claims": [c.to_dict() for c in self.claims],
             "sources": [s.to_dict() for s in self.sources],
             "raw_response": self.raw_response,
         }
+        if self.peer_board is not None:
+            d["peer_board"] = self.peer_board
+        return d
 
     def markdown(self) -> str:
         """Render the report as Markdown with citations."""
@@ -157,7 +161,7 @@ _REFUSED = re.compile(
     re.IGNORECASE,
 )
 
-_DEPTHS = ("standard", "deep")
+_DEPTHS = ("standard", "deep", "peer", "legal", "writing")
 _CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
@@ -281,18 +285,34 @@ def _to_progress(ev: dict) -> Optional[dict]:
                         "message": f"checking {ev.get('count', 0)} findings against their sources"}
             return {"phase": stage, "message": f"{ev.get('supported', 0)} supported, "
                                                f"{ev.get('dropped', 0)} dropped"}
+        if stage == "peer":
+            peer = str(ev.get("peer", "peer"))
+            role = str(ev.get("role", ""))
+            if start:
+                return {"phase": "peer", "message": f"{peer} ({role}): {ev.get('mission', '')}"}
+            return {"phase": "peer", "message": f"{peer} ({role}): {ev.get('found', 0)} findings, {ev.get('law_docs', 0)} primary law"}
+        if stage == "citation_gate":
+            if start:
+                return {"phase": "citation_gate", "message": f"auditing {ev.get('claims', 0)} claims against Global Law"}
+            return {"phase": "citation_gate", "message": f"{ev.get('resolved', 0)} citation(s) verified in Global Law"}
+        if stage == "closer":
+            return {"phase": "closer", "message": f"Fusion closer ({ev.get('preset', 'balanced')})" if start else "Fusion closer complete"}
         if stage == "synthesize":
             return {"phase": stage,
                     "message": "writing the cited answer" if start else "answer written"}
         return {"phase": stage or "stage", "message": str(ev.get("status", ""))}
+    if kind == "peer_board":
+        return {"phase": "board", "message": f"{ev.get('sender', '')} -> {ev.get('recipient', 'all')} ({ev.get('kind', '')}): {ev.get('content', '')}"}
     if kind == "tool":
-        name = ev.get("name")
+        name = str(ev.get("name") or "")
         args = ev.get("args") or {}
         if name == "web_search":
             return {"phase": "search", "message": str(args.get("query", ""))}
         if name == "fetch_many":
             urls = args.get("urls") or []
             return {"phase": "read", "message": f"reading {len(urls)} pages"}
+        if name.startswith("global_law:"):
+            return {"phase": "law", "message": f"{name} ({args.get('path') or args.get('query') or args.get('text', '')[:60]})"}
         return None
     return None
 
@@ -451,6 +471,12 @@ class Researcher:
         depth: str = "standard",
         max_sources: int = 10,
         on_event: Optional[EventCallback] = None,
+        *,
+        peers: int = 4,
+        jurisdiction: str = "",
+        date: str = "",
+        fusion_preset: str = "sovereign",
+        writing_style: str = "report",
     ) -> Report:
         """Research a question and return a cited report.
 
@@ -514,7 +540,21 @@ class Researcher:
             if self.search_backend is not None:
                 agent._tools.register(self._search_tool(session))
 
-            if depth == "deep":
+            if depth in ("peer", "legal", "writing"):
+                from .peer_mode import run_peer_research
+                legal_flag = True if depth == "legal" else (False if depth == "writing" else None)
+                style = "legal_memo" if depth == "legal" and writing_style == "report" else writing_style
+                answer, _ = await run_peer_research(
+                    agent, session, question, pipeline_event,
+                    peers=peers,
+                    legal_mode=legal_flag,
+                    jurisdiction=jurisdiction,
+                    date=date,
+                    max_sources=max_sources,
+                    fusion_preset=fusion_preset,
+                    writing_style=style,
+                )
+            elif depth == "deep":
                 answer, _ = await run_deep_research(agent, session, question, pipeline_event,
                                                     max_sources=max_sources)
             else:
@@ -586,6 +626,9 @@ def _build_report(question: str, depth: str, session: Any, answer: str) -> Repor
             report.claims.append(claim)
 
     report.raw_response = _renumber(_strip_reasoning(answer), session, index_of)
+    pb = getattr(session, "peer_board", None)
+    if pb is not None and hasattr(pb, "to_dict"):
+        report.peer_board = pb.to_dict()
     return report
 
 

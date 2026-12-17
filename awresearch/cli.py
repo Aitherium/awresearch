@@ -69,11 +69,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--question", help="The research question to answer")
     parser.add_argument(
         "--depth",
-        choices=["standard", "deep"],
+        choices=["standard", "deep", "peer", "legal", "writing"],
         default="standard",
-        help="standard = one search/read/extract pass; deep = sub-questions, "
-             "parallel research, adversarial verification (default: standard)",
+        help="standard = one pass; deep = parallel sub-questions + verify; "
+             "peer = Hydra-class multi-peer PeerBoard + Fusion tiers; "
+             "legal = multi-peer + Lexifina Global Law MCP + deterministic citation gate; "
+             "writing = Fusion multi-peer research & editorial synthesis (default: standard)",
     )
+    parser.add_argument("--peers", type=int, default=4,
+                        help="Parallel peer count for peer/legal/writing modes (1-8, default: 4)")
+    parser.add_argument("--jurisdiction", default="",
+                        help="Optional Global Law jurisdiction focus (e.g. united-states, germany, uk)")
+    parser.add_argument("--date", default="",
+                        help="Optional in-force date YYYY-MM-DD for point-in-time legal lookup")
+    parser.add_argument("--fusion-preset", choices=["sovereign", "balanced", "max"], default="sovereign",
+                        help="Aither Fusion research/writing preset (default: sovereign, $0 local)")
+    parser.add_argument("--style", choices=["report", "legal_memo", "brief", "essay"], default="report",
+                        help="Writing output format for peer/legal/writing modes (default: report)")
     parser.add_argument(
         "--output",
         choices=["markdown", "json"],
@@ -116,8 +128,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     researcher = Researcher(model=args.model)
     try:
         report = asyncio.run(researcher.research(
-            args.question, depth=args.depth, max_sources=args.max_sources,
+            args.question,
+            depth=args.depth,
+            max_sources=args.max_sources,
             on_event=_event_writer(args.events),
+            peers=args.peers,
+            jurisdiction=args.jurisdiction,
+            date=args.date,
+            fusion_preset=args.fusion_preset,
+            writing_style=args.style,
         ))
     except LLMUnavailableError as exc:
         return _fail(str(exc))

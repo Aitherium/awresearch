@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import aithersearch, sources, trust
+from . import aithersearch, global_law, sources, trust
 from .ledger import SavingsLedger
 
 logger = logging.getLogger("deep_research.tools")
@@ -701,10 +701,48 @@ def build_research_tools(session: ResearchSession) -> list[Callable]:
         return json.dumps({"saved": True, "format": "docx",
                            "path": str(path), "file": path.name})
 
+    async def law_lookup(
+        action: str = "search_law",
+        query: str = "",
+        path: str = "",
+        jurisdiction: str = "",
+        date: str = "",
+        date_b: str = "",
+        text: str = "",
+        max_results: int = 10,
+    ) -> str:
+        """Query Lexifina Global Law (CC0, 213 countries, 972 corpora, point-in-time statutes & case law).
+
+        action: search_law | find_provision | read_law | who_wrote | compare_dates |
+                provision_history | resolve_citations | case_check | what_else_changes | list_jurisdictions
+        """
+        args: dict[str, Any] = {}
+        if query:
+            args["query"] = query
+        if path:
+            args["path"] = path
+        if jurisdiction:
+            args["jurisdiction"] = jurisdiction
+        if date:
+            args["date_a" if action == "compare_dates" else "date"] = date
+        if date_b:
+            args["date_b"] = date_b
+        if text:
+            args["text"] = text
+        if action in ("search_law", "find_provision"):
+            args["max_results"] = max(1, min(25, int(max_results)))
+        res = await global_law.call_tool(action, args)
+        if res.get("ok") and res.get("text"):
+            url = res.get("url") or global_law.canonical_law_url(path, date)
+            session._page_cache[url] = res["text"]
+            session.cite(f"Global Law: {path or query or action}", url)
+            session.ledger.note_page_read(url, len(res["text"]))
+        return json.dumps(res, ensure_ascii=False)[:12000]
+
     return [
         web_search, deep_research, fetch_url, fetch_many, save_finding, recall,
         knowledge_graph, contradictions, scholarly_search, wayback_lookup,
-        filings_search, code_search, wikidata_lookup,
+        filings_search, code_search, wikidata_lookup, law_lookup,
         generate_markdown, generate_pdf, generate_docx,
     ]
 
